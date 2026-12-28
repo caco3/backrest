@@ -36,6 +36,7 @@ import {
   GetOperationsRequestSchema,
   OpSelectorSchema,
   SummaryDashboardResponse,
+  SummaryDashboardResponse_BackupChart,
   SummaryDashboardResponse_Summary,
 } from "../../../gen/ts/v1/service_pb";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
@@ -59,7 +60,7 @@ import { useConfig } from "../../app/provider";
 import { useSyncStates } from "../../state/peerStates";
 import { estimatedServerNowMs, useRuntimeState } from "../../state/runtimeState";
 import * as m from "../../paraglide/messages";
-import { HistoryStrip } from "./HistoryStrip";
+import { DayCell, HistoryStrip } from "./HistoryStrip";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -290,6 +291,31 @@ function summaryStatus(
   }
 
   return { latestTs, running, state, color: STATE_COLORS[state] };
+}
+
+const DAY_MS = 86_400_000;
+
+// Returns the flow ID of the first backup in the chart that falls on the day
+// starting at dayTimestampMs, if any.
+function flowIdForDay(
+  chart: SummaryDashboardResponse_BackupChart | undefined,
+  dayTimestampMs: bigint,
+): bigint | undefined {
+  if (!chart || dayTimestampMs === 0n) return undefined;
+  const start = dayTimestampMs;
+  const end = start + BigInt(DAY_MS);
+  for (let i = 0; i < chart.flowId.length; i++) {
+    const ts = chart.timestampMs[i];
+    if (ts >= start && ts < end) {
+      return chart.flowId[i];
+    }
+  }
+  return undefined;
+}
+
+// Details page link for a summary, selecting the given flow if there is one.
+function detailsLink(base: string, flowId: bigint | string | undefined) {
+  return flowId !== undefined ? `${base}?flowId=${flowId.toString()}` : base;
 }
 
 // ─── Progress bar (animated shimmer) ─────────────────────────────────────────
@@ -525,17 +551,34 @@ const StatusDot = ({ color, pulsing }: { color: string; pulsing?: boolean }) =>
     <Box w="9px" h="9px" borderRadius="full" bg={color} />
   );
 
-// One "Label value" pair in a card's meta row.
+// One "Label value" pair in a card's meta row. When onClick is given the
+// value becomes a link of its own (the click does not reach the card).
 const MetaItem = ({
   label,
   children,
+  onClick,
 }: {
   label: string;
   children: React.ReactNode;
+  onClick?: () => void;
 }) => (
   <Box fontSize="12.5px" color="fg.muted">
     {label}{" "}
-    <Text as="span" fontWeight="600" color="fg.default">
+    <Text
+      as="span"
+      fontWeight="600"
+      color="fg.default"
+      cursor={onClick ? "pointer" : undefined}
+      _hover={onClick ? { textDecoration: "underline" } : undefined}
+      onClick={
+        onClick
+          ? (e: React.MouseEvent) => {
+              e.stopPropagation();
+              onClick();
+            }
+          : undefined
+      }
+    >
       {children}
     </Text>
   </Box>
@@ -557,6 +600,8 @@ const RetentionFooter = ({ text }: { text: string | null }) =>
 
 const SummaryCardShell = ({
   to,
+  latestTo,
+  historyTo,
   title,
   subtitle,
   description,
@@ -567,6 +612,10 @@ const SummaryCardShell = ({
   children,
 }: {
   to: string;
+  // Target for the "X ago" line, e.g. the details page with the latest flow selected.
+  latestTo?: string;
+  // Target when a day in the 30-day history strip is clicked.
+  historyTo?: (cell: DayCell) => string;
   title: string;
   subtitle?: string | null;
   description?: string | null;
@@ -654,7 +703,22 @@ const SummaryCardShell = ({
         </Flex>
 
         {status.latestTs > 0 && !status.running && status.state !== "idle" && (
-          <Text fontSize="13px" color="fg.muted" mt={3}>
+          <Text
+            fontSize="13px"
+            color="fg.muted"
+            mt={3}
+            alignSelf="flex-start"
+            cursor={latestTo ? "pointer" : undefined}
+            _hover={latestTo ? { textDecoration: "underline" } : undefined}
+            onClick={
+              latestTo
+                ? (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    navigate(latestTo);
+                  }
+                : undefined
+            }
+          >
             {agoText(status.latestTs)}
           </Text>
         )}
@@ -662,7 +726,12 @@ const SummaryCardShell = ({
         {children}
 
         <Box mt="auto" pt={2}>
-          <HistoryStrip buckets={historyBuckets} />
+          <HistoryStrip
+            buckets={historyBuckets}
+            onCellClick={
+              historyTo ? (cell) => navigate(historyTo(cell)) : undefined
+            }
+          />
           <RetentionFooter text={retentionTextLine} />
         </Box>
       </Card.Body>
@@ -679,6 +748,7 @@ const PlanCard = ({
   summary: SummaryDashboardResponse_Summary;
   onFinished?: () => void;
 }) => {
+  const navigate = useNavigate();
   const [config] = useConfig();
   const status = summaryStatus(summary);
   const { running } = status;
@@ -702,6 +772,7 @@ const PlanCard = ({
   const isPaused = pausedUntilMs > estimatedServerNowMs(runtimeState);
   const protectedBytes = Number(summary.protectedBytes);
   const lastUploadBytes = Number(summary.recentBackups?.bytesAdded[0] ?? 0);
+  const lastFlowId = summary.recentBackups?.flowId[0]?.toString();
 
   const repoHasScheduledForget = hasScheduledForget(repoCfg);
   const rawRetLine = retentionText(
@@ -717,6 +788,18 @@ const PlanCard = ({
   return (
     <SummaryCardShell
       to={`/plan/${summary.id}`}
+      latestTo={
+        lastFlowId
+          ? `/plan/${summary.id}?flowId=${lastFlowId}`
+          : `/plan/${summary.id}`
+      }
+      historyTo={(cell) =>
+        detailsLink(
+          `/plan/${summary.id}`,
+          cell.bucket &&
+            flowIdForDay(summary.recentBackups, cell.bucket.timestampMs),
+        )
+      }
       title={prettyPlanId(summary.id)}
       subtitle={schedLine}
       description={planCfg?.description}
@@ -755,12 +838,18 @@ const PlanCard = ({
       {!running && (
         <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
           {nextMs > 0 && (
-            <MetaItem label={m.dashboard_card_next_run()}>
+            <MetaItem
+              label={m.dashboard_card_next_run()}
+              onClick={() => navigate(`/plan/${summary.id}?select=pending`)}
+            >
               {untilText(nextMs) ?? m.dashboard_time_soon()}
             </MetaItem>
           )}
           {destLabel && (
-            <MetaItem label={m.dashboard_card_destination()}>
+            <MetaItem
+              label={m.dashboard_card_destination()}
+              onClick={() => navigate(`/repo/${destLabel}`)}
+            >
               {destLabel}
             </MetaItem>
           )}
@@ -789,6 +878,7 @@ const RepoCard = ({
 }) => {
   const [config] = useConfig();
   const status = summaryStatus(summary);
+  const lastFlowId = summary.recentBackups?.flowId[0]?.toString();
   const protectedBytes = Number(summary.protectedBytes);
   const totalSnapshots = Number(summary.totalSnapshots);
   const bytesAdded30d = Number(summary.bytesAddedLast30days);
@@ -804,6 +894,18 @@ const RepoCard = ({
   return (
     <SummaryCardShell
       to={`/repo/${summary.id}`}
+      latestTo={
+        lastFlowId
+          ? `/repo/${summary.id}?flowId=${lastFlowId}`
+          : `/repo/${summary.id}`
+      }
+      historyTo={(cell) =>
+        detailsLink(
+          `/repo/${summary.id}`,
+          cell.bucket &&
+            flowIdForDay(summary.recentBackups, cell.bucket.timestampMs),
+        )
+      }
       title={summary.id}
       description={repoCfg?.description}
       status={status}
@@ -971,7 +1073,9 @@ const RecentActivity = ({
               outlineColor: "colorPalette.focusRing",
               outlineOffset: "-2px",
             }}
-            onClick={() => navigate(`/plan/${row.planId}`)}
+            onClick={() =>
+              navigate(`/plan/${row.planId}?flowId=${row.flowId.toString()}`)
+            }
           >
             <Flex align="center" gap="13px">
               <Box

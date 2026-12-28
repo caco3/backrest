@@ -1,5 +1,5 @@
 FROM alpine:latest
-LABEL org.opencontainers.image.source="https://github.com/garethgeorge/backrest"
+LABEL org.opencontainers.image.source="https://github.com/caco3/backrest"
 ARG TARGETVARIANT
 # Upgrade base packages for latest Alpine security patches, install runtime tools,
 # and update rclone to latest upstream stable (skipping arm/v6 where QEMU triggers

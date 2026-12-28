@@ -59,7 +59,8 @@ const FILTER_TYPES = [
 
 export const RepoView = ({
   repo,
-}: React.PropsWithChildren<{ repo: RepoProps }>) => {
+  selectedFlowId,
+}: React.PropsWithChildren<{ repo: RepoProps; selectedFlowId?: string }>) => {
   const [config] = useConfig();
   const capabilities = useCapabilities();
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
@@ -364,7 +365,11 @@ export const RepoView = ({
               onSelectNone={selectNone}
             />
           </Box>
-          <OperationTreeView req={operationsReq} filter={treeFilter} />
+          <OperationTreeView
+            req={operationsReq}
+            filter={treeFilter}
+            selectedFlowId={selectedFlowId}
+          />
         </TabsContent>
 
         <TabsContent value="list">

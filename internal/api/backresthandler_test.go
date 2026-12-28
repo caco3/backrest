@@ -5037,3 +5037,211 @@ func TestAddRepo_RecordsOperationInitializeOnlyWhenCreating(t *testing.T) {
 		t.Fatalf("expected still 2 total OperationInitialize ops after editing existing repo, got %d", got)
 	}
 }
+
+// TestAddRepo_EditWhileOffline verifies that edits which do not touch connectivity
+// can be saved while the repo is unreachable, and that connectivity changes are
+// still validated against the repo.
+func TestAddRepo_EditWhileOffline(t *testing.T) {
+	t.Parallel()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+	ctx := context.Background()
+
+	repoDir := filepath.Join(t.TempDir(), "repo")
+	repo := &v1.Repo{Id: "local", Uri: repoDir, Password: "test"}
+	added, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: repo}))
+	if err != nil {
+		t.Fatalf("AddRepo() error = %v", err)
+	}
+	guid := added.Msg.Repos[0].Guid
+	if guid == "" {
+		t.Fatal("expected repo GUID to be set")
+	}
+
+	// Take the repo offline.
+	offlineDir := repoDir + ".offline"
+	if err := os.Rename(repoDir, offlineDir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("non-connectivity edit saves", func(t *testing.T) {
+		edit := proto.Clone(repo).(*v1.Repo)
+		edit.AutoUnlock = true
+		edit.PrunePolicy = &v1.PrunePolicy{Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}}
+		resp, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: edit}))
+		if err != nil {
+			t.Fatalf("AddRepo() while offline error = %v", err)
+		}
+		got := resp.Msg.Repos[0]
+		if !got.AutoUnlock || got.Guid != guid {
+			t.Errorf("saved repo = %+v, want AutoUnlock and GUID %q preserved", got, guid)
+		}
+	})
+
+	t.Run("changing URI still validates", func(t *testing.T) {
+		edit := proto.Clone(repo).(*v1.Repo)
+		edit.Uri = filepath.Join(t.TempDir(), "does-not-exist")
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: edit})); err == nil {
+			t.Fatal("AddRepo() with an unreachable new URI succeeded, want error")
+		}
+	})
+
+	if _, err := os.Stat(repoDir); !os.IsNotExist(err) {
+		t.Errorf("offline repo path %q was touched by a save, stat err = %v", repoDir, err)
+	}
+}
+
+func TestDoRepoTask_UnlockQueuesOperationAndRecordsOutput(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+
+	repoDir := filepath.Join(t.TempDir(), "repo")
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "unlock-api-test",
+	}))
+
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+		Repo: &v1.Repo{
+			Id:    "r1",
+			Uri:   repoDir,
+			Flags: flags,
+		},
+	})); err != nil {
+		t.Fatalf("AddRepo() error = %v", err)
+	}
+
+	resp, err := sut.handler.DoRepoTask(ctx, connect.NewRequest(&v1.DoRepoTaskRequest{
+		RepoId: "r1",
+		Task:   v1.DoRepoTaskRequest_TASK_UNLOCK,
+	}))
+	if err != nil {
+		t.Fatalf("DoRepoTask(TASK_UNLOCK) error = %v", err)
+	}
+	if resp.Msg.OperationId == 0 {
+		t.Fatal("expected non-zero OperationId for queued TASK_UNLOCK")
+	}
+
+	if err := testutil.Retry(t, ctx, func() error {
+		op, err := sut.oplog.Get(resp.Msg.OperationId)
+		if err != nil {
+			return err
+		}
+		if op.GetOperationUnlock() == nil {
+			return fmt.Errorf("expected OperationUnlock, got %T", op.Op)
+		}
+		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+			return fmt.Errorf("unlock op status = %v, want STATUS_SUCCESS (msg=%q)", op.Status, op.DisplayMessage)
+		}
+		if op.GetOperationUnlock().GetOutputLogref() != "" {
+			return fmt.Errorf("expected empty OutputLogref when unlock emits no output, got %q", op.GetOperationUnlock().GetOutputLogref())
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("waiting for unlock op completion: %v", err)
+	}
+}
+
+func TestAddRepo_RecordsOperationInitializeOnlyWhenCreating(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	repoDir := filepath.Join(t.TempDir(), "new-repo")
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "init-api-test",
+	}))
+
+	// Seed an earlier failed OperationInitialize with empty RepoGuid; AddRepo's
+	// RefreshConfig() should automatically backfill it via the orchestrator.
+	priorFailedInit := &v1.Operation{
+		InstanceId:      "init-api-test",
+		RepoId:          "r1",
+		RepoGuid:        "",
+		PlanId:          tasks.PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: time.Now().Add(-time.Minute).UnixMilli(),
+		UnixTimeEndMs:   time.Now().Add(-time.Minute).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+	if err := sut.oplog.Add(priorFailedInit); err != nil {
+		t.Fatalf("oplog.Add(priorFailedInit) error = %v", err)
+	}
+
+	added, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+		Repo: &v1.Repo{
+			Id:    "r1",
+			Uri:   repoDir,
+			Flags: flags,
+		},
+	}))
+	if err != nil {
+		t.Fatalf("AddRepo(create) error = %v", err)
+	}
+	repoGUID := added.Msg.Repos[0].Guid
+
+	backfilled, err := sut.oplog.Get(priorFailedInit.Id)
+	if err != nil {
+		t.Fatalf("oplog.Get(priorFailedInit) error = %v", err)
+	}
+	if backfilled.RepoGuid != repoGUID {
+		t.Fatalf("expected prior failed init op RepoGuid backfilled to %q, got %q", repoGUID, backfilled.RepoGuid)
+	}
+
+	countInitOps := func() []*v1.Operation {
+		var found []*v1.Operation
+		for _, op := range getOperations(t, sut.oplog) {
+			if op.GetOperationInitialize() != nil {
+				found = append(found, op)
+			}
+		}
+		return found
+	}
+
+	var succeeded []*v1.Operation
+	for _, op := range countInitOps() {
+		if op.Id != priorFailedInit.Id {
+			succeeded = append(succeeded, op)
+		}
+	}
+	if len(succeeded) != 1 {
+		t.Fatalf("expected 1 new OperationInitialize after creating repo, got %d", len(succeeded))
+	}
+	if succeeded[0].Status != v1.OperationStatus_STATUS_SUCCESS {
+		t.Fatalf("expected STATUS_SUCCESS, got %v", succeeded[0].Status)
+	}
+	if succeeded[0].RepoGuid != repoGUID {
+		t.Fatalf("expected RepoGuid %q, got %q", repoGUID, succeeded[0].RepoGuid)
+	}
+	if succeeded[0].GetOperationInitialize().GetOutputLogref() == "" {
+		t.Fatal("expected OutputLogref to be populated on OperationInitialize")
+	}
+
+	// Editing an existing repo via AddRepo must not create another OperationInitialize.
+	edited := proto.Clone(added.Msg.Repos[0]).(*v1.Repo)
+	edited.AutoUnlock = true
+	if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+		Repo: edited,
+	})); err != nil {
+		t.Fatalf("AddRepo(edit) error = %v", err)
+	}
+	if got := len(countInitOps()); got != 2 {
+		t.Fatalf("expected still 2 total OperationInitialize ops after editing existing repo, got %d", got)
+	}
+}

@@ -47,7 +47,7 @@ func (t *taskRunnerImpl) findPlan() (*v1.Plan, error) {
 }
 
 func (t *taskRunnerImpl) InstanceID() string {
-	return t.config.Instance
+	return t.config.GetInstance()
 }
 
 func (t *taskRunnerImpl) GetOperation(id int64) (*v1.Operation, error) {
@@ -195,4 +195,42 @@ func (t *taskRunnerImpl) LogrefWriter() (string, io.WriteCloser, error) {
 	logID := "c-" + uuid.New().String()
 	writer, err := t.orchestrator.logStore.Create(logID, t.op.GetId(), time.Duration(0))
 	return logID, writer, err
+}
+
+// readOnlyTaskRunner wraps a TaskRunner and blocks methods that mutate state.
+type readOnlyTaskRunner struct {
+	tasks.TaskRunner
+}
+
+var _ tasks.TaskRunner = &readOnlyTaskRunner{}
+
+func (r *readOnlyTaskRunner) CreateOperation(op ...*v1.Operation) error { return nil }
+
+func (r *readOnlyTaskRunner) UpdateOperation(op ...*v1.Operation) error { return nil }
+
+func (r *readOnlyTaskRunner) DeleteOperation(id ...int64) error { return nil }
+
+func (r *readOnlyTaskRunner) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) error {
+	return nil
+}
+
+func (r *readOnlyTaskRunner) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestrator, error) {
+	return nil, errors.New("repo orchestrator is not available in read-only task runner")
+}
+
+func (r *readOnlyTaskRunner) ScheduleTask(task tasks.Task, priority int) error { return nil }
+
+func (r *readOnlyTaskRunner) LogrefWriter() (string, io.WriteCloser, error) {
+	return "", &nopWriteCloser{io.Discard}, nil
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// NewReadOnlyTaskRunner returns a TaskRunner that behaves like a real task
+// runner for hook execution but does not modify state (e.g. oplog, schedule,
+// log storage). It's intended for testing hooks without side effects.
+func NewReadOnlyTaskRunner(o *Orchestrator, t tasks.Task) tasks.TaskRunner {
+	return &readOnlyTaskRunner{newTaskRunnerImpl(o, t, nil)}
 }

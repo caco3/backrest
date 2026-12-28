@@ -463,7 +463,13 @@ const SidebarPlanItem = React.memo(
       <SidebarNavRow
         icon={<IconForResource selector={sel} />}
         label={plan.id}
-        tooltipContent={plan.id}
+        tooltipContent={
+          plan.description ? (
+            <Box whiteSpace="pre-line">{plan.description}</Box>
+          ) : (
+            plan.id
+          )
+        }
         active={active}
         onClick={() => onNav(planPath)}
         onEdit={() => onEdit(plan)}
@@ -505,7 +511,13 @@ const SidebarRepoItem = React.memo(
         icon={<IconForResource selector={sel} />}
         label={repo.id}
         subtitle={repo.originInstanceId || undefined}
-        tooltipContent={repo.uri}
+        tooltipContent={
+          repo.description ? (
+            <Box whiteSpace="pre-line">{repo.description}</Box>
+          ) : (
+            repo.uri
+          )
+        }
         active={active}
         onClick={() => onNav(repoPath)}
         onEdit={() => onEdit(repo)}

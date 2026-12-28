@@ -4744,13 +4744,6 @@ func TestTestHook(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-
-// TestAddRepo_EditWhileOffline verifies that edits which do not touch connectivity
-// can be saved while the repo is unreachable, and that connectivity changes are
-// still validated against the repo.
-func TestAddRepo_EditWhileOffline(t *testing.T) {
-	t.Parallel()
-
 	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
 		Modno:    1,
 		Instance: "test",
@@ -4890,7 +4883,19 @@ func TestAddRepo_EditWhileOffline(t *testing.T) {
 		Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: discordSrv.URL}},
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("TestHook(nil orchestrator): got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+	}
+}
 
+// TestAddRepo_EditWhileOffline verifies that edits which do not touch connectivity
+// can be saved while the repo is unreachable, and that connectivity changes are
+// still validated against the repo.
+func TestAddRepo_EditWhileOffline(t *testing.T) {
+	t.Parallel()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
 	ctx := context.Background()
 
 	repoDir := filepath.Join(t.TempDir(), "repo")

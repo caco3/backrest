@@ -1,6 +1,6 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Code } from "@chakra-ui/react";
+import { Box, Code, Text } from "@chakra-ui/react";
 import { FiAlertTriangle, FiEdit2 } from "react-icons/fi";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
@@ -269,6 +269,14 @@ export const RepoView = ({
           </>
         }
       />
+
+      {repoInConfig.description && (
+        <Box mb={4}>
+          <Text color="fg.muted" fontSize="sm" whiteSpace="pre-line">
+            {repoInConfig.description}
+          </Text>
+        </Box>
+      )}
 
       {isRustic && !rusticAvailable && (
         <StatusBanner

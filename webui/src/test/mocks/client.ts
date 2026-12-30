@@ -78,6 +78,7 @@ export const backrestService = {
   getOperations: vi.fn(async () => create(OperationListSchema, {})),
   listSnapshots: vi.fn(),
   listSnapshotFiles: vi.fn(),
+  diffSnapshot: vi.fn(),
   backup: vi.fn(),
   doRepoTask: vi.fn(),
   forget: vi.fn(),
